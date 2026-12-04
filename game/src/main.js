@@ -1,435 +1,1175 @@
-// Starfall Survey — an original space exploration game.
-// Pilot the survey ship Wayfarer across the Kepler Verge: chart 14 star systems,
-// watch your fuel, scan planets to log discoveries, sell survey data for credits,
-// and restock at drift stations. Catalogue 10 discoveries to complete the survey.
-//
-// Controls: WASD / arrow keys thrust · Shift boost · E scan the nearest planet ·
-// click a system to set a waypoint, F to fly to it · P pause · Enter start/restart.
-// Screenshot scenes: ?shot=title | ?shot=map | ?shot=survey, with ?seed=n.
+// Starfall Survey — a small canvas space-exploration game.
+// Plain ES module, no imports, no network, no external assets.
+// Everything (star map, planets, flavour text) is generated in this file.
 
-const canvas = document.getElementById('game');
-const ctx = canvas.getContext('2d');
-const W = canvas.width, H = canvas.height;
-const WORLD_W = 2600, WORLD_H = 1700;
-const GOAL = 10;
+// ---------------------------------------------------------------------------
+// Canvas + URL parameters
+// ---------------------------------------------------------------------------
+const canvas = document.getElementById("game");
+const ctx = canvas.getContext("2d");
+const VIEW_W = canvas.width;   // 1280
+const VIEW_H = canvas.height;  // 800
 
-// ---------- deterministic rng ----------
-function mulberry(seed) {
+const params = new URLSearchParams(window.location.search);
+const seedParam = Number.parseInt(params.get("seed") ?? "7", 10);
+const SEED = Number.isFinite(seedParam) ? seedParam : 7;
+const SHOT = params.get("shot"); // null | "title" | "map" | "survey"
+
+// ---------------------------------------------------------------------------
+// Deterministic RNG (mulberry32) so a seed always builds the same galaxy.
+// ---------------------------------------------------------------------------
+function mulberry32(seed) {
   let a = seed >>> 0;
-  return function () {
-    a |= 0; a = (a + 0x6D2B79F5) | 0;
+  return function next() {
+    a = (a + 0x6d2b79f5) | 0;
     let t = Math.imul(a ^ (a >>> 15), 1 | a);
     t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
     return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
   };
 }
-const params = new URLSearchParams(location.search);
-const SEED = parseInt(params.get('seed') || '7', 10);
-const SHOT = params.get('shot') || '';
+const rng = mulberry32(SEED * 100003 + 17);
+const rand = (lo, hi) => lo + rng() * (hi - lo);
+const randInt = (lo, hi) => Math.floor(rand(lo, hi + 1));
+const pick = (arr) => arr[Math.floor(rng() * arr.length) % arr.length];
+const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+const dist = (x1, y1, x2, y2) => Math.hypot(x2 - x1, y2 - y1);
 
-// ---------- names & discoveries ----------
-const SYS_A = ['Al', 'Bel', 'Cor', 'Dra', 'Eri', 'Fen', 'Gal', 'Hel', 'Ilo', 'Jor', 'Kel', 'Lyr', 'Mor', 'Nix'];
-const SYS_B = ['a', 'ia', 'os', 'un', 'eth', 'ara', 'is', 'or', 'yne', 'ara Prime'];
-const FIND_KINDS = [
-  { kind: 'Crystal Reef', blurb: 'Quartz reefs hum a low chord whenever the solar wind rises.', value: 90, color: '#7fe7ff' },
-  { kind: 'Drowned Ruin', blurb: 'Glass domes of a drowned city glint beneath a jade-green sea.', value: 140, color: '#8dffb0' },
-  { kind: 'Biosignature Bloom', blurb: 'Amber spores ride the wind over fern plains — unmistakably alive.', value: 170, color: '#ffd76a' },
-  { kind: 'Ancient Beacon', blurb: 'A beacon still taps out prime numbers after forty thousand years.', value: 210, color: '#ff9df5' },
-  { kind: 'Glass Desert', blurb: 'Old lightning fused the dunes into a plain of black mirrors.', value: 70, color: '#c9d4ff' },
-  { kind: 'Ring Shepherd Moon', blurb: 'A small moon braids the ring plane into slow golden ropes.', value: 110, color: '#ffe9a8' },
-  { kind: 'Whale Song Reef', blurb: 'Something enormous answers our ping from the methane deeps.', value: 190, color: '#9db4ff' },
-  { kind: 'Ember Caldera', blurb: 'A caldera of blue fire that has never once gone out.', value: 100, color: '#ffb27f' },
-];
-const PALETTES = [
-  ['#3f8cff', '#7fc4ff', '#dff3ff'], ['#ff9d5c', '#ffc98a', '#fff0d6'], ['#57e6a9', '#a9ffd9', '#eafff5'],
-  ['#c792ff', '#e3c8ff', '#f7efff'], ['#ff6b81', '#ffa4b3', '#ffe3e8'], ['#ffd76a', '#ffe9a8', '#fffbe8'],
-  ['#6ee7e0', '#b8fffa', '#eefeff'], ['#9db4ff', '#cdd9ff', '#eef2ff'],
+// ---------------------------------------------------------------------------
+// World layout
+// ---------------------------------------------------------------------------
+const WORLD_W = 6400;
+const WORLD_H = 4200;
+const SYSTEM_COUNT = 14;
+const WIN_DISCOVERIES = 10;
+
+const SYSTEM_NAMES = [
+  "Vesper Gate", "Kestrel Deep", "Aurora Verge", "Talon Reach",
+  "Mistral Hollow", "Cinder Drift", "Opal Expanse", "Rook's Landing",
+  "Sable Current", "Threnody Belt", "Gossamer Shoal", "Emberline",
+  "Quiet Meridian", "Starfall Prime",
 ];
 
-// ---------- world generation ----------
-function buildWorld(seed) {
-  const rnd = mulberry(seed * 7919 + 13);
+const SUN_COLORS = [
+  ["#fff6d8", "#ffd76e", "#ff9d3c"],
+  ["#e8f4ff", "#a8ccff", "#5f8dff"],
+  ["#ffe9e0", "#ffb08a", "#ff6b4a"],
+  ["#f4ffe8", "#c8f79a", "#7ed957"],
+  ["#fdf0ff", "#e3a8ff", "#a45cff"],
+];
+
+const PLANET_PALETTES = [
+  ["#7ec8e3", "#3d7ea6", "#26506e"],   // ocean
+  ["#e8b06a", "#b06f35", "#6e3f1d"],   // desert
+  ["#9fe08a", "#4f9e4d", "#2c5e2e"],   // jungle
+  ["#d8d8e8", "#9090b8", "#565678"],   // ice
+  ["#e88a7a", "#b04a3a", "#66241c"],   // ember
+  ["#c9a8e8", "#7d55b8", "#452a70"],   // violet
+  ["#8ae0c8", "#3d9e86", "#1f5e50"],   // teal
+  ["#e8d88a", "#b8a03d", "#6e5c1d"],   // savanna
+];
+
+const DISCOVERY_KINDS = [
+  { kind: "ruin",     label: "Sunken Ruin",    credits: 140, text: "Flooded arches of a drowned city; the survey drone maps three intact vaults." },
+  { kind: "life",     label: "Life Signs",     credits: 180, text: "Chlorophyll shimmer in the clouds — something down there is photosynthetic and curious." },
+  { kind: "minerals", label: "Rich Minerals",  credits: 120, text: "Veins of starmetal ore run shallow. Claim beacon planted and registered." },
+  { kind: "derelict", label: "Derelict Ship",  credits: 160, text: "A silent freighter, holds still sealed. Salvage rights logged to the Survey." },
+  { kind: "signal",   label: "Strange Signal", credits: 200, text: "A repeating prime-number pulse from beneath the ice. It paused when we answered." },
+  { kind: "ice",      label: "Ice Crystals",   credits: 90,  text: "Cathedral-sized cryo-crystals, pure enough to refine into coolant and coin." },
+  { kind: "probe",    label: "Ancient Probe",  credits: 170, text: "A pre-Fall probe still patiently photographing the same mountain. Data core recovered." },
+  { kind: "garden",   label: "Garden World",   credits: 220, text: "Breathable air, sweet rain, orchards no one planted. Flagged as a protected reserve." },
+];
+
+// Build the star systems. Each system: a sun, 1-3 planets on fixed offsets,
+// an optional hazard, and (for two of them) a supply station.
+function buildGalaxy() {
   const systems = [];
-  for (let i = 0; i < 14; i++) {
-    const gx = 180 + (i % 5) * 560 + rnd() * 260 - 130;
-    const gy = 200 + Math.floor(i / 5) * 620 + rnd() * 240 - 120;
-    const name = SYS_A[i] + SYS_B[Math.floor(rnd() * SYS_B.length)];
+  const margin = 420;
+  let guard = 0;
+  while (systems.length < SYSTEM_COUNT && guard < 4000) {
+    guard++;
+    const x = rand(margin, WORLD_W - margin);
+    const y = rand(margin, WORLD_H - margin);
+    if (systems.some((s) => dist(x, y, s.x, s.y) < 780)) continue;
+    const idx = systems.length;
+    const sun = pick(SUN_COLORS);
+    const planetCount = randInt(1, 3);
     const planets = [];
-    const n = 1 + Math.floor(rnd() * 3);
-    for (let p = 0; p < n; p++) {
-      const ang = rnd() * Math.PI * 2;
-      const dist = 74 + p * 58 + rnd() * 22;
-      const find = FIND_KINDS[Math.floor(rnd() * FIND_KINDS.length)];
+    for (let i = 0; i < planetCount; i++) {
+      const angle = rand(0, Math.PI * 2);
+      const orbit = rand(120, 300);
+      const palette = pick(PLANET_PALETTES);
+      const craters = [];
+      const craterCount = randInt(2, 6);
+      for (let c = 0; c < craterCount; c++) {
+        craters.push({
+          a: rand(0, Math.PI * 2),
+          d: rand(0.15, 0.72),
+          r: rand(0.08, 0.2),
+        });
+      }
       planets.push({
-        x: gx + Math.cos(ang) * dist, y: gy + Math.sin(ang) * dist * 0.82,
-        r: 17 + rnd() * 15, palette: PALETTES[Math.floor(rnd() * PALETTES.length)],
-        rings: rnd() < 0.34, bands: 2 + Math.floor(rnd() * 4), craters: Math.floor(rnd() * 5),
-        name: name + ' ' + ['I', 'II', 'III'][p], find, scanned: false, hazard: rnd() < 0.22,
-        spin: rnd() * Math.PI * 2,
+        x: x + Math.cos(angle) * orbit,
+        y: y + Math.sin(angle) * orbit,
+        radius: rand(20, 44),
+        palette,
+        bands: randInt(3, 6),
+        hasRing: rng() < 0.34,
+        ringTilt: rand(-0.5, 0.5),
+        craters,
+        phase: rand(0, Math.PI * 2),
+        scanned: false,
+        discovery: null,
+        name: SYSTEM_NAMES[idx] + " " + ["I", "II", "III"][i],
       });
     }
-    systems.push({ x: gx, y: gy, name, planets, starColor: PALETTES[i % PALETTES.length][0] });
+    // Roughly a third of the outer systems are hazardous.
+    let hazard = null;
+    const roll = rng();
+    if (idx > 1 && roll < 0.22) hazard = "radiation";
+    else if (idx > 1 && roll < 0.4) hazard = "asteroids";
+    systems.push({
+      index: idx,
+      name: SYSTEM_NAMES[idx],
+      x, y,
+      sun,
+      sunRadius: rand(26, 40),
+      planets,
+      hazard,
+      station: false,
+    });
   }
-  const stations = [
-    { x: 430, y: 880, name: 'Meridian Drift Station' },
-    { x: 2170, y: 800, name: 'Farpost Lantern' },
-  ];
-  const stars = [];
-  for (let i = 0; i < 420; i++) stars.push({ x: rnd() * WORLD_W, y: rnd() * WORLD_H, z: 0.25 + rnd() * 0.75, s: rnd() * 1.8 + 0.4, tw: rnd() * 6.28 });
-  const nebulae = [];
-  for (let i = 0; i < 9; i++) nebulae.push({ x: rnd() * WORLD_W, y: rnd() * WORLD_H, r: 260 + rnd() * 380, hue: [222, 265, 190, 320][Math.floor(rnd() * 4)], a: 0.05 + rnd() * 0.07 });
-  return { systems, stations, stars, nebulae };
-}
-
-// ---------- game state ----------
-function newGame(seed) {
-  const world = buildWorld(seed);
-  return {
-    world, mode: 'title', // title | play | win | over
-    ship: { x: 430, y: 780, vx: 0, vy: 0, ang: -0.6 },
-    fuel: 100, maxFuel: 100, credits: 40, hull: 100,
-    found: 0, log: [], particles: [], scanT: 0, scanTarget: null,
-    waypoint: null, time: 0, day: 1, msg: '', msgT: 0, shake: 0,
-    cam: { x: 0, y: 0 }, paused: false,
-  };
-}
-let G = newGame(SEED);
-
-function logLine(text, color) {
-  G.log.unshift({ text, color: color || '#cfe3ff', day: G.day });
-  if (G.log.length > 7) G.log.pop();
-}
-function say(text) { G.msg = text; G.msgT = 3.2; }
-
-// ---------- input ----------
-const keys = {};
-addEventListener('keydown', (e) => {
-  keys[e.key.toLowerCase()] = true;
-  if (['arrowup', 'arrowdown', 'arrowleft', 'arrowright', ' '].includes(e.key.toLowerCase())) e.preventDefault();
-  if (e.key === 'Enter') {
-    if (G.mode === 'title') { G.mode = 'play'; say('Survey begun. Chart the Verge, captain.'); }
-    else if (G.mode === 'win' || G.mode === 'over') { G = newGame(SEED + G.day); G.mode = 'play'; }
-  }
-  if (e.key.toLowerCase() === 'p' && G.mode === 'play') G.paused = !G.paused;
-});
-addEventListener('keyup', (e) => { keys[e.key.toLowerCase()] = false; });
-canvas.addEventListener('click', (e) => {
-  if (G.mode === 'title') { G.mode = 'play'; return; }
-  const rect = canvas.getBoundingClientRect();
-  const mx = (e.clientX - rect.left) * (W / rect.width) + G.cam.x;
-  const my = (e.clientY - rect.top) * (H / rect.height) + G.cam.y;
-  let best = null, bd = 1e9;
-  for (const s of G.world.systems) { const d = Math.hypot(s.x - mx, s.y - my); if (d < bd) { bd = d; best = s; } }
-  if (best && bd < 190) { G.waypoint = { x: best.x, y: best.y, name: best.name }; say('Waypoint set: ' + best.name + ' — press F to fly there.'); }
-});
-
-// ---------- helpers ----------
-function nearestPlanet() {
-  let best = null, bd = 1e9;
-  for (const s of G.world.systems) for (const p of s.planets) {
-    const d = Math.hypot(p.x - G.ship.x, p.y - G.ship.y);
-    if (d < bd) { bd = d; best = p; }
-  }
-  return { p: best, d: bd };
-}
-function burst(x, y, color, n) {
-  for (let i = 0; i < n; i++) {
-    const a = Math.random() * 6.28, v = 30 + Math.random() * 120;
-    G.particles.push({ x, y, vx: Math.cos(a) * v, vy: Math.sin(a) * v, life: 0.7 + Math.random() * 0.6, color, r: 1 + Math.random() * 2.4 });
-  }
-}
-
-// ---------- update ----------
-function update(dt) {
-  if (G.mode !== 'play' || G.paused) return;
-  G.time += dt; G.day = 1 + Math.floor(G.time / 75);
-  if (G.msgT > 0) G.msgT -= dt;
-  const s = G.ship;
-  let ax = 0, ay = 0;
-  const thrust = (keys['shift'] ? 300 : 175);
-  if (keys['w'] || keys['arrowup']) ay -= 1;
-  if (keys['s'] || keys['arrowdown']) ay += 1;
-  if (keys['a'] || keys['arrowleft']) ax -= 1;
-  if (keys['d'] || keys['arrowright']) ax += 1;
-  if (keys['f'] && G.waypoint) {
-    ax += Math.sign(G.waypoint.x - s.x); ay += Math.sign(G.waypoint.y - s.y);
-    if (Math.hypot(G.waypoint.x - s.x, G.waypoint.y - s.y) < 60) G.waypoint = null;
-  }
-  const mag = Math.hypot(ax, ay);
-  if (mag > 0 && G.fuel > 0) {
-    ax /= mag; ay /= mag;
-    s.vx += ax * thrust * dt; s.vy += ay * thrust * dt;
-    s.ang = Math.atan2(s.vy, s.vx);
-    G.fuel = Math.max(0, G.fuel - dt * (keys['shift'] ? 2.6 : 1.35));
-    if (Math.random() < 0.75) G.particles.push({ x: s.x - Math.cos(s.ang) * 16, y: s.y - Math.sin(s.ang) * 16, vx: -s.vx * 0.3 + (Math.random() - 0.5) * 22, vy: -s.vy * 0.3 + (Math.random() - 0.5) * 22, life: 0.45, color: '#ffb27f', r: 2.2 });
-  }
-  s.vx *= Math.pow(0.35, dt); s.vy *= Math.pow(0.35, dt);
-  s.x = Math.min(WORLD_W - 30, Math.max(30, s.x + s.vx * dt));
-  s.y = Math.min(WORLD_H - 30, Math.max(30, s.y + s.vy * dt));
-
-  // scanning
-  const { p, d } = nearestPlanet();
-  if (keys['e'] && p && d < p.r + 88 && !p.scanned && G.fuel >= 4) {
-    if (G.scanTarget !== p) { G.scanTarget = p; G.scanT = 0; }
-    G.scanT += dt;
-    if (G.scanT > 1.6) {
-      p.scanned = true; G.fuel -= 4; G.found += 1; G.credits += p.find.value;
-      logLine('✦ ' + p.name + ' — ' + p.find.kind + ' (+' + p.find.value + ' cr)', p.find.color);
-      logLine('   ' + p.find.blurb, '#8fa8d8');
-      say('Discovery logged: ' + p.find.kind + ' on ' + p.name);
-      burst(p.x, p.y, p.find.color, 42);
-      G.scanT = 0; G.scanTarget = null;
-      if (p.hazard) { G.hull -= 12; say('Radiation squall off ' + p.name + ' — hull scorched!'); G.shake = 0.5; }
-      if (G.found >= GOAL) { G.mode = 'win'; }
-    }
-  } else { G.scanT = Math.max(0, G.scanT - dt * 2); if (!keys['e']) G.scanTarget = null; }
-
-  // stations: refuel & repair
-  for (const st of G.world.stations) {
-    if (Math.hypot(st.x - s.x, st.y - s.y) < 74) {
-      if (G.credits >= 10 && G.fuel < G.maxFuel) {
-        const buy = Math.min(G.maxFuel - G.fuel, G.credits / 10 * 25);
-        G.fuel += buy; G.credits -= Math.ceil(buy / 25 * 10);
-        if (buy > 2) say('Docked at ' + st.name + ': tanks topped up.');
-      }
-      if (G.hull < 100 && G.credits >= 15) { G.hull = Math.min(100, G.hull + 20); G.credits -= 15; }
-    }
-  }
-  if (G.fuel <= 0 && Math.hypot(s.vx, s.vy) < 6) { G.mode = 'over'; }
-  if (G.hull <= 0) { G.mode = 'over'; }
-
-  for (const pt of G.particles) { pt.x += pt.vx * dt; pt.y += pt.vy * dt; pt.life -= dt; }
-  G.particles = G.particles.filter((pt) => pt.life > 0);
-  if (G.shake > 0) G.shake -= dt;
-  G.cam.x += ((s.x - W / 2) - G.cam.x) * Math.min(1, dt * 4);
-  G.cam.y += ((s.y - H / 2) - G.cam.y) * Math.min(1, dt * 4);
-  G.cam.x = Math.min(WORLD_W - W, Math.max(0, G.cam.x));
-  G.cam.y = Math.min(WORLD_H - H, Math.max(0, G.cam.y));
-}
-
-// ---------- drawing ----------
-function roundRect(x, y, w, h, r) { ctx.beginPath(); ctx.roundRect(x, y, w, h, r); }
-function drawPlanet(p, t) {
-  const [dark, mid, light] = p.palette;
-  ctx.save(); ctx.translate(p.x, p.y);
-  if (p.rings) {
-    ctx.save(); ctx.rotate(-0.42); ctx.scale(1, 0.34);
-    ctx.beginPath(); ctx.arc(0, 0, p.r * 1.75, 0, 6.29); ctx.strokeStyle = 'rgba(255,233,168,0.55)'; ctx.lineWidth = 5; ctx.stroke();
-    ctx.beginPath(); ctx.arc(0, 0, p.r * 1.5, 0, 6.29); ctx.strokeStyle = 'rgba(255,255,255,0.28)'; ctx.lineWidth = 2.5; ctx.stroke();
-    ctx.restore();
-  }
-  const g = ctx.createRadialGradient(-p.r * 0.35, -p.r * 0.35, p.r * 0.15, 0, 0, p.r * 1.05);
-  g.addColorStop(0, light); g.addColorStop(0.45, mid); g.addColorStop(1, dark);
-  ctx.beginPath(); ctx.arc(0, 0, p.r, 0, 6.29); ctx.fillStyle = g; ctx.fill();
-  ctx.save(); ctx.beginPath(); ctx.arc(0, 0, p.r, 0, 6.29); ctx.clip();
-  ctx.globalAlpha = 0.16; ctx.fillStyle = '#ffffff';
-  for (let b = 0; b < p.bands; b++) { const by = -p.r + (b + 0.6) * (2 * p.r / (p.bands + 0.4)); ctx.fillRect(-p.r, by + Math.sin(t * 0.3 + b) * 1.5, 2 * p.r, p.r * 0.16); }
-  ctx.globalAlpha = 0.22; ctx.fillStyle = '#10203c';
-  for (let c = 0; c < p.craters; c++) { const ca = p.spin + c * 2.3, cr = p.r * (0.16 + (c % 3) * 0.07); ctx.beginPath(); ctx.arc(Math.cos(ca) * p.r * 0.5, Math.sin(ca) * p.r * 0.42, cr, 0, 6.29); ctx.fill(); }
-  ctx.globalAlpha = 1;
-  const sh = ctx.createRadialGradient(p.r * 0.55, p.r * 0.4, p.r * 0.2, 0, 0, p.r * 1.25);
-  sh.addColorStop(0, 'rgba(2,6,20,0)'); sh.addColorStop(1, 'rgba(2,6,20,0.5)');
-  ctx.fillStyle = sh; ctx.fillRect(-p.r, -p.r, 2 * p.r, 2 * p.r);
-  ctx.restore();
-  if (p.scanned) { ctx.beginPath(); ctx.arc(0, 0, p.r + 6, 0, 6.29); ctx.strokeStyle = p.find.color; ctx.lineWidth = 1.6; ctx.setLineDash([5, 5]); ctx.stroke(); ctx.setLineDash([]); }
-  ctx.restore();
-}
-function drawShip(t) {
-  const s = G.ship;
-  ctx.save(); ctx.translate(s.x, s.y); ctx.rotate(s.ang);
-  const flame = 12 + Math.sin(t * 31) * 4 + Math.hypot(s.vx, s.vy) * 0.05;
-  ctx.beginPath(); ctx.moveTo(-13, 5); ctx.lineTo(-13 - flame, 0); ctx.lineTo(-13, -5); ctx.closePath();
-  ctx.fillStyle = 'rgba(255,160,60,0.9)'; ctx.fill();
-  ctx.beginPath(); ctx.moveTo(20, 0); ctx.lineTo(-8, 11); ctx.lineTo(-13, 5); ctx.lineTo(-13, -5); ctx.lineTo(-8, -11); ctx.closePath();
-  const g = ctx.createLinearGradient(0, -11, 0, 11); g.addColorStop(0, '#eaf6ff'); g.addColorStop(0.5, '#9fc6ee'); g.addColorStop(1, '#4a7fb8');
-  ctx.fillStyle = g; ctx.fill(); ctx.strokeStyle = '#dff2ff'; ctx.lineWidth = 1.2; ctx.stroke();
-  ctx.beginPath(); ctx.arc(4, 0, 4.4, 0, 6.29); ctx.fillStyle = '#7fe7ff'; ctx.fill();
-  ctx.fillStyle = '#ff6b81'; ctx.fillRect(-11, -13, 7, 3); ctx.fillRect(-11, 10, 7, 3);
-  ctx.restore();
-}
-function drawWorld(t) {
-  ctx.fillStyle = '#04060f'; ctx.fillRect(0, 0, W, H);
-  ctx.save();
-  const shx = G.shake > 0 ? (Math.random() - 0.5) * 10 * G.shake : 0;
-  ctx.translate(-G.cam.x + shx, -G.cam.y);
-  for (const nb of G.world.nebulae) {
-    const g = ctx.createRadialGradient(nb.x, nb.y, 0, nb.x, nb.y, nb.r);
-    g.addColorStop(0, 'hsla(' + nb.hue + ',85%,60%,' + nb.a + ')'); g.addColorStop(1, 'hsla(' + nb.hue + ',85%,50%,0)');
-    ctx.fillStyle = g; ctx.fillRect(nb.x - nb.r, nb.y - nb.r, nb.r * 2, nb.r * 2);
-  }
-  for (const st of G.world.stars) {
-    ctx.globalAlpha = 0.35 + 0.65 * Math.abs(Math.sin(t * 0.7 + st.tw));
-    ctx.fillStyle = '#eaf2ff'; ctx.fillRect(st.x, st.y, st.s, st.s);
-  }
-  ctx.globalAlpha = 1;
-  // sector boundary
-  ctx.strokeStyle = 'rgba(110,160,255,0.16)'; ctx.lineWidth = 2; ctx.strokeRect(14, 14, WORLD_W - 28, WORLD_H - 28);
-  for (const sys of G.world.systems) {
-    // star glow
-    const g = ctx.createRadialGradient(sys.x, sys.y, 0, sys.x, sys.y, 60);
-    g.addColorStop(0, 'rgba(255,244,200,0.95)'); g.addColorStop(0.18, sys.starColor); g.addColorStop(1, 'rgba(0,0,0,0)');
-    ctx.fillStyle = g; ctx.beginPath(); ctx.arc(sys.x, sys.y, 60, 0, 6.29); ctx.fill();
-    ctx.fillStyle = '#fffbe8'; ctx.beginPath(); ctx.arc(sys.x, sys.y, 9, 0, 6.29); ctx.fill();
-    ctx.font = '600 15px "Segoe UI", sans-serif'; ctx.textAlign = 'center';
-    ctx.fillStyle = 'rgba(210,230,255,0.92)'; ctx.fillText(sys.name, sys.x, sys.y - 26);
-    for (const p of sys.planets) drawPlanet(p, t);
-    ctx.font = '11px "Segoe UI", sans-serif'; ctx.fillStyle = 'rgba(160,190,235,0.8)';
-    for (const p of sys.planets) ctx.fillText(p.scanned ? p.name + ' ✓' : p.name, p.x, p.y + p.r + 15);
-  }
-  for (const stn of G.world.stations) {
-    ctx.save(); ctx.translate(stn.x, stn.y); ctx.rotate(t * 0.25);
-    ctx.strokeStyle = '#ffd76a'; ctx.lineWidth = 3; ctx.strokeRect(-17, -17, 34, 34);
-    ctx.rotate(-t * 0.5); ctx.strokeStyle = 'rgba(255,215,106,0.5)'; ctx.strokeRect(-11, -11, 22, 22);
-    ctx.restore();
-    ctx.font = '600 12px "Segoe UI", sans-serif'; ctx.textAlign = 'center'; ctx.fillStyle = '#ffd76a';
-    ctx.fillText('⚓ ' + stn.name, stn.x, stn.y - 30);
-  }
-  if (G.waypoint) {
-    ctx.strokeStyle = 'rgba(127,231,255,0.85)'; ctx.lineWidth = 1.6; ctx.setLineDash([7, 7]);
-    ctx.beginPath(); ctx.moveTo(G.ship.x, G.ship.y); ctx.lineTo(G.waypoint.x, G.waypoint.y); ctx.stroke(); ctx.setLineDash([]);
-    ctx.beginPath(); ctx.arc(G.waypoint.x, G.waypoint.y, 15 + Math.sin(t * 4) * 3, 0, 6.29); ctx.stroke();
-  }
-  for (const pt of G.particles) { ctx.globalAlpha = Math.max(0, pt.life); ctx.fillStyle = pt.color; ctx.beginPath(); ctx.arc(pt.x, pt.y, pt.r, 0, 6.29); ctx.fill(); }
-  ctx.globalAlpha = 1;
-  // scan ring
-  if (G.scanTarget) {
-    const p = G.scanTarget;
-    ctx.beginPath(); ctx.arc(p.x, p.y, p.r + 12 + (G.scanT / 1.6) * 26, 0, 6.29);
-    ctx.strokeStyle = 'rgba(127,231,255,0.9)'; ctx.lineWidth = 2.5; ctx.stroke();
-  }
-  drawShip(t);
-  ctx.restore();
-}
-
-function bar(x, y, w, h, frac, color, label) {
-  ctx.fillStyle = 'rgba(10,18,40,0.85)'; roundRect(x, y, w, h, 5); ctx.fill();
-  ctx.fillStyle = color; if (frac > 0) { roundRect(x, y, Math.max(6, w * Math.min(1, frac)), h, 5); ctx.fill(); }
-  ctx.font = '700 11px "Segoe UI", sans-serif'; ctx.textAlign = 'left'; ctx.fillStyle = '#eaf2ff';
-  ctx.fillText(label, x + 8, y + h - 4);
-}
-function drawHUD(t) {
-  // top bar
-  ctx.fillStyle = 'rgba(5,10,26,0.82)'; roundRect(14, 12, W - 28, 52, 10); ctx.fill();
-  ctx.strokeStyle = 'rgba(110,170,255,0.35)'; ctx.lineWidth = 1; roundRect(14, 12, W - 28, 52, 10); ctx.stroke();
-  ctx.font = '800 19px "Segoe UI", sans-serif'; ctx.textAlign = 'left'; ctx.fillStyle = '#7fe7ff';
-  ctx.fillText('STARFALL SURVEY', 28, 46);
-  bar(238, 26, 170, 17, G.fuel / G.maxFuel, G.fuel < 25 ? '#ff6b81' : '#57e6a9', 'FUEL ' + Math.round(G.fuel));
-  bar(424, 26, 130, 17, G.hull / 100, '#6fb7ff', 'HULL ' + Math.round(G.hull));
-  ctx.font = '700 16px "Segoe UI", sans-serif'; ctx.fillStyle = '#ffd76a';
-  ctx.fillText('◈ ' + G.credits + ' cr', 578, 47);
-  ctx.fillStyle = '#ff9df5';
-  ctx.fillText('✦ Discoveries ' + G.found + ' / ' + GOAL, 700, 47);
-  ctx.fillStyle = '#cfe3ff'; ctx.textAlign = 'right';
-  ctx.fillText('Sol ' + G.day + ' · Kepler Verge', W - 28, 47);
-  // log panel
-  const lx = W - 356, ly = 78, lw = 342;
-  ctx.fillStyle = 'rgba(5,10,26,0.78)'; roundRect(lx, ly, lw, 196, 10); ctx.fill();
-  ctx.strokeStyle = 'rgba(110,170,255,0.3)'; roundRect(lx, ly, lw, 196, 10); ctx.stroke();
-  ctx.font = '800 13px "Segoe UI", sans-serif'; ctx.textAlign = 'left'; ctx.fillStyle = '#7fe7ff';
-  ctx.fillText("CAPTAIN'S LOG", lx + 14, ly + 24);
-  ctx.font = '12.5px "Segoe UI", sans-serif';
-  if (G.log.length === 0) { ctx.fillStyle = '#8fa8d8'; ctx.fillText('No discoveries yet. Fly to a planet and hold E to scan.', lx + 14, ly + 52); }
-  G.log.slice(0, 7).forEach((e, i) => {
-    ctx.fillStyle = e.color;
-    const txt = e.text.length > 52 ? e.text.slice(0, 52) + '…' : e.text;
-    ctx.fillText(txt, lx + 14, ly + 50 + i * 19);
+  // Stations: the home system plus whichever system lies farthest from it.
+  systems[0].station = true;
+  let farIdx = 0;
+  let farD = -1;
+  systems.forEach((s, i) => {
+    const d = dist(systems[0].x, systems[0].y, s.x, s.y);
+    if (d > farD) { farD = d; farIdx = i; }
   });
-  // target readout
-  const { p, d } = nearestPlanet();
-  ctx.fillStyle = 'rgba(5,10,26,0.78)'; roundRect(14, H - 64, 560, 50, 10); ctx.fill();
-  ctx.strokeStyle = 'rgba(110,170,255,0.3)'; roundRect(14, H - 64, 560, 50, 10); ctx.stroke();
-  ctx.font = '13px "Segoe UI", sans-serif'; ctx.textAlign = 'left'; ctx.fillStyle = '#cfe3ff';
-  let line = 'WASD thrust · Shift boost · E scan · Click system = waypoint · F autopilot';
-  if (p && d < p.r + 130) line = p.scanned ? p.name + ': ' + p.find.kind + ' — already catalogued.' : 'Near ' + p.name + ' — hold E to scan (' + Math.max(0, Math.round(d - p.r)) + ' km).';
-  ctx.fillText(line, 28, H - 33);
-  if (G.msgT > 0) {
-    ctx.font = '700 17px "Segoe UI", sans-serif'; ctx.textAlign = 'center'; ctx.fillStyle = '#ffe9a8';
-    ctx.fillText(G.msg, W / 2, 96);
-  }
-  if (G.scanTarget) {
-    ctx.fillStyle = 'rgba(127,231,255,0.9)'; roundRect(W / 2 - 90, H - 108, 180 * (G.scanT / 1.6), 8, 4); ctx.fill();
-    ctx.font = '700 12px "Segoe UI", sans-serif'; ctx.textAlign = 'center'; ctx.fillStyle = '#7fe7ff';
-    ctx.fillText('SCANNING ' + G.scanTarget.name.toUpperCase(), W / 2, H - 116);
-  }
-  if (G.paused) banner('PAUSED', 'Press P to resume.');
-}
-function banner(title, sub) {
-  ctx.fillStyle = 'rgba(3,6,18,0.72)'; ctx.fillRect(0, 0, W, H);
-  ctx.textAlign = 'center';
-  ctx.font = '900 54px "Segoe UI", sans-serif'; ctx.fillStyle = '#eaf6ff';
-  ctx.fillText(title, W / 2, H / 2 - 12);
-  ctx.font = '600 19px "Segoe UI", sans-serif'; ctx.fillStyle = '#9fc6ee';
-  ctx.fillText(sub, W / 2, H / 2 + 30);
-}
-function drawTitle(t) {
-  drawWorld(t);
-  ctx.fillStyle = 'rgba(3,6,18,0.55)'; ctx.fillRect(0, 0, W, H);
-  ctx.textAlign = 'center';
-  ctx.font = '900 76px "Segoe UI", sans-serif';
-  ctx.fillStyle = '#7fe7ff'; ctx.fillText('STARFALL', W / 2, 268);
-  ctx.fillStyle = '#eaf6ff'; ctx.fillText('SURVEY', W / 2, 348);
-  ctx.font = '600 20px "Segoe UI", sans-serif'; ctx.fillStyle = '#cfe3ff';
-  ctx.fillText('Chart 14 star systems. Scan 10 wonders. Mind your fuel.', W / 2, 402);
-  ctx.font = '500 16px "Segoe UI", sans-serif'; ctx.fillStyle = '#8fa8d8';
-  ctx.fillText('WASD to fly · E to scan planets · sell data, refuel at ⚓ stations', W / 2, 436);
-  const pulse = 0.65 + 0.35 * Math.sin(t * 3);
-  ctx.globalAlpha = pulse; ctx.font = '800 21px "Segoe UI", sans-serif'; ctx.fillStyle = '#ffd76a';
-  ctx.fillText('— PRESS ENTER OR CLICK TO LAUNCH —', W / 2, 508); ctx.globalAlpha = 1;
+  systems[farIdx].station = true;
+  systems[farIdx].hazard = null;
+  return systems;
 }
 
-// ---------- screenshot scenes ----------
-function setupShot(name) {
-  G.mode = 'play';
-  const sys = G.world.systems;
-  if (name === 'title') { G.mode = 'title'; G.ship.x = 620; G.ship.y = 480; G.cam.x = 300; G.cam.y = 160; }
-  if (name === 'map') {
-    G.ship.x = sys[6].x - 150; G.ship.y = sys[6].y + 90; G.ship.ang = -0.5;
-    G.fuel = 72; G.credits = 310; G.found = 3; G.day = 4; G.time = 240;
-    const a = sys[1].planets[0], b = sys[4].planets[0], c = sys[6].planets[0];
-    for (const p of [a, b, c]) { p.scanned = true; }
-    G.found = 3;
-    logLine('✦ ' + c.name + ' — ' + c.find.kind + ' (+' + c.find.value + ' cr)', c.find.color);
-    logLine('   ' + c.find.blurb, '#8fa8d8');
-    logLine('✦ ' + b.name + ' — ' + b.find.kind + ' (+' + b.find.value + ' cr)', b.find.color);
-    logLine('✦ ' + a.name + ' — ' + a.find.kind + ' (+' + a.find.value + ' cr)', a.find.color);
-    G.waypoint = { x: sys[7].x, y: sys[7].y, name: sys[7].name };
-    G.cam.x = Math.min(WORLD_W - W, Math.max(0, G.ship.x - W / 2));
-    G.cam.y = Math.min(WORLD_H - H, Math.max(0, G.ship.y - H / 2));
-    say('Waypoint set: ' + sys[7].name);
-    G.msgT = 99;
+const systems = buildGalaxy();
+const stationSystems = systems.filter((s) => s.station);
+
+// Decorative background: three parallax star layers + soft nebula blobs.
+function buildBackdrop() {
+  const layers = [];
+  const counts = [260, 180, 110];
+  const depths = [0.25, 0.5, 0.8];
+  for (let l = 0; l < 3; l++) {
+    const stars = [];
+    for (let i = 0; i < counts[l]; i++) {
+      stars.push({
+        x: rng() * WORLD_W,
+        y: rng() * WORLD_H,
+        r: rand(0.6, l === 2 ? 2.2 : 1.5),
+        tw: rand(0, Math.PI * 2),
+        depth: depths[l],
+      });
+    }
+    layers.push(stars);
   }
-  if (name === 'survey') {
-    const home = sys[2]; const p = home.planets[0];
-    p.r = Math.max(p.r, 30);
-    G.ship.x = p.x - 120; G.ship.y = p.y + 46; G.ship.ang = 0.5;
-    G.fuel = 58; G.credits = 480; G.found = 6; G.day = 7; G.time = 470; G.hull = 88;
-    const picks = [sys[0].planets[0], sys[1].planets[0], sys[3].planets[0], sys[5].planets[0], sys[8].planets[0], sys[10].planets[0]];
-    for (const q of picks) q.scanned = true;
-    logLine('✦ ' + picks[0].name + ' — ' + picks[0].find.kind + ' (+' + picks[0].find.value + ' cr)', picks[0].find.color);
-    logLine('   ' + picks[0].find.blurb, '#8fa8d8');
-    logLine('✦ ' + picks[1].name + ' — ' + picks[1].find.kind + ' (+' + picks[1].find.value + ' cr)', picks[1].find.color);
-    logLine('✦ ' + picks[2].name + ' — ' + picks[2].find.kind + ' (+' + picks[2].find.value + ' cr)', picks[2].find.color);
-    G.scanTarget = p; G.scanT = 1.05;
-    G.cam.x = Math.min(WORLD_W - W, Math.max(0, p.x - W / 2 + 60));
-    G.cam.y = Math.min(WORLD_H - H, Math.max(0, p.y - H / 2));
-    say('Scanning ' + p.name + '…');
-    G.msgT = 99;
+  const nebulaColors = [
+    "rgba(88, 60, 180,", "rgba(30, 110, 160,", "rgba(170, 60, 120,",
+    "rgba(40, 150, 130,", "rgba(200, 120, 50,",
+  ];
+  const nebulas = [];
+  for (let i = 0; i < 16; i++) {
+    nebulas.push({
+      x: rng() * WORLD_W,
+      y: rng() * WORLD_H,
+      r: rand(260, 620),
+      color: pick(nebulaColors),
+      alpha: rand(0.05, 0.13),
+    });
+  }
+  return { layers, nebulas };
+}
+const backdrop = buildBackdrop();
+
+// ---------------------------------------------------------------------------
+// Game state
+// ---------------------------------------------------------------------------
+const SCAN_RANGE = 120;
+const SCAN_TIME = 1.6;
+const DOCK_RANGE = 110;
+const HAZARD_RADIUS = 330;
+
+const state = {
+  mode: "title", // title | play | won | lost
+  time: 0,
+  ship: null,
+  camera: { x: 0, y: 0 },
+  fuel: 100, fuelMax: 100,
+  hull: 100, hullMax: 100,
+  credits: 60,
+  discoveries: 0,
+  waypoint: null,       // a system object or null
+  autopilot: false,
+  scan: null,           // { planet, t } while a scan is running
+  scanPulse: 0,         // expanding ring animation timer after a scan
+  docked: null,         // station system while in dock range
+  hazardWarn: false,
+  thrusting: false,
+  boosting: false,
+  endReason: "",
+  log: [],
+  particles: [],
+};
+
+function logLine(text) {
+  state.log.unshift(text);
+  if (state.log.length > 40) state.log.pop();
+}
+
+function resetGame() {
+  const home = systems[0];
+  state.ship = {
+    x: home.x + 150,
+    y: home.y + 90,
+    vx: 0, vy: 0,
+    angle: -0.6,
+  };
+  state.fuel = state.fuelMax;
+  state.hull = state.hullMax;
+  state.credits = 60;
+  state.discoveries = 0;
+  state.waypoint = null;
+  state.autopilot = false;
+  state.scan = null;
+  state.scanPulse = 0;
+  state.docked = null;
+  state.hazardWarn = false;
+  state.endReason = "";
+  state.log = [];
+  state.particles = [];
+  systems.forEach((s) => s.planets.forEach((p) => {
+    p.scanned = false;
+    p.discovery = null;
+  }));
+  logLine("Survey charter granted. Chart " + WIN_DISCOVERIES + " discoveries to complete the Starfall Survey.");
+  logLine("Departed " + home.name + " station with a full tank and a hopeful crew.");
+  state.camera.x = clamp(state.ship.x - VIEW_W / 2, 0, WORLD_W - VIEW_W);
+  state.camera.y = clamp(state.ship.y - VIEW_H / 2, 0, WORLD_H - VIEW_H);
+}
+
+// ---------------------------------------------------------------------------
+// Screenshot scenes (?shot=map / ?shot=survey): stage a believable mid-game
+// moment — some planets already scanned, resources partly spent, a waypoint
+// set, and a log with several entries — then hold it without needing input.
+// ---------------------------------------------------------------------------
+function stageShotScene(kind) {
+  resetGame();
+  state.mode = "play";
+  // Mark a spread of planets as already surveyed, in a fixed order.
+  const flat = [];
+  systems.forEach((s) => s.planets.forEach((p) => flat.push({ s, p })));
+  const foundCount = kind === "survey" ? 7 : 6;
+  const chosen = [];
+  for (let i = 0; i < foundCount; i++) {
+    const entry = flat[(i * 3 + 1) % flat.length];
+    if (entry.p.scanned) continue;
+    entry.p.scanned = true;
+    entry.p.discovery = DISCOVERY_KINDS[i % DISCOVERY_KINDS.length];
+    chosen.push(entry);
+  }
+  state.discoveries = chosen.length;
+  state.credits = 60 + chosen.reduce((sum, e) => sum + e.p.discovery.credits, 0) - 145;
+  state.fuel = kind === "survey" ? 57 : 64;
+  state.hull = kind === "survey" ? 82 : 74;
+  state.log = [];
+  logLine("Departed " + systems[0].name + " station with a full tank and a hopeful crew.");
+  chosen.forEach(({ s, p }) => {
+    logLine(p.name + " (" + s.name + "): " + p.discovery.label + " — +" + p.discovery.credits + " cr.");
+  });
+  logLine("Docked for patchwork and topped the tanks before pushing rimward.");
+  // Park the ship somewhere photogenic: beside an unscanned planet.
+  const target = flat.find((e) => !e.p.scanned && e.s.index > 2) || flat[flat.length - 1];
+  state.ship.x = target.p.x - target.p.radius - 55;
+  state.ship.y = target.p.y + 26;
+  state.ship.angle = Math.atan2(target.p.y - state.ship.y, target.p.x - state.ship.x);
+  state.camera.x = clamp(state.ship.x - VIEW_W / 2, 0, WORLD_W - VIEW_W);
+  state.camera.y = clamp(state.ship.y - VIEW_H / 2, 0, WORLD_H - VIEW_H);
+  // A waypoint on a distant, unvisited system.
+  const wp = systems.reduce((best, s) => {
+    const d = dist(state.ship.x, state.ship.y, s.x, s.y);
+    const bd = best ? dist(state.ship.x, state.ship.y, best.x, best.y) : -1;
+    return d > bd && d < 2600 ? s : best;
+  }, null) || systems[systems.length - 1];
+  state.waypoint = wp;
+  if (kind === "survey") {
+    // Freeze mid-scan: ring half-swept around the neighbouring planet.
+    state.scan = { planet: target.p, t: SCAN_TIME * 0.55 };
+    logLine("Scanning " + target.p.name + " — holding pattern, sensors hot.");
+  } else {
+    state.autopilot = true;
+    logLine("Waypoint set: " + wp.name + ". Autopilot engaged.");
   }
 }
-if (SHOT) setupShot(SHOT);
 
-// ---------- main loop ----------
-let last = performance.now();
-function frame(now) {
-  const dt = Math.min(0.05, (now - last) / 1000); last = now;
-  const t = now / 1000;
-  if (!SHOT) update(dt);
-  if (G.mode === 'title') drawTitle(t);
+// ---------------------------------------------------------------------------
+// Input
+// ---------------------------------------------------------------------------
+const keys = new Set();
+window.addEventListener("keydown", (e) => {
+  if (["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Space"].includes(e.code)) e.preventDefault();
+  keys.add(e.code);
+  if (state.mode === "title" && (e.code === "Enter" || e.code === "Space")) {
+    state.mode = "play";
+  }
+  if ((state.mode === "won" || state.mode === "lost") && e.code === "KeyR") {
+    resetGame();
+    state.mode = "play";
+  }
+  if (state.mode === "play" && e.code === "KeyF") {
+    if (state.waypoint) {
+      state.autopilot = !state.autopilot;
+      logLine(state.autopilot ? "Autopilot engaged — course locked to waypoint." : "Autopilot disengaged. Manual control.");
+    }
+  }
+  if (state.mode === "play" && e.code === "KeyE") tryStartScan();
+});
+window.addEventListener("keyup", (e) => keys.delete(e.code));
+window.addEventListener("blur", () => keys.clear());
+
+canvas.addEventListener("click", (e) => {
+  if (state.mode === "title") { state.mode = "play"; return; }
+  if (state.mode !== "play") return;
+  const rect = canvas.getBoundingClientRect();
+  const sx = (e.clientX - rect.left) * (VIEW_W / rect.width);
+  const sy = (e.clientY - rect.top) * (VIEW_H / rect.height);
+  const wx = sx + state.camera.x;
+  const wy = sy + state.camera.y;
+  let best = null;
+  let bestD = 190;
+  systems.forEach((s) => {
+    const d = dist(wx, wy, s.x, s.y);
+    if (d < bestD) { bestD = d; best = s; }
+  });
+  if (best) {
+    state.waypoint = best;
+    logLine("Waypoint set: " + best.name + ". Press F to engage autopilot.");
+  }
+});
+
+function nearestPlanet(maxRange) {
+  let best = null;
+  let bestD = maxRange;
+  systems.forEach((s) => s.planets.forEach((p) => {
+    const d = dist(state.ship.x, state.ship.y, p.x, p.y) - p.radius;
+    if (d < bestD) { bestD = d; best = p; }
+  }));
+  return best;
+}
+
+function tryStartScan() {
+  if (state.scan) return;
+  const p = nearestPlanet(SCAN_RANGE);
+  if (!p) { logLine("No planet within scan range."); return; }
+  if (p.scanned) { logLine(p.name + " is already charted."); return; }
+  state.scan = { planet: p, t: 0 };
+}
+
+// ---------------------------------------------------------------------------
+// Simulation
+// ---------------------------------------------------------------------------
+function completeScan(planet) {
+  const kind = DISCOVERY_KINDS[Math.floor(rng() * DISCOVERY_KINDS.length) % DISCOVERY_KINDS.length];
+  planet.scanned = true;
+  planet.discovery = kind;
+  state.discoveries++;
+  state.credits += kind.credits;
+  state.scanPulse = 1;
+  logLine(planet.name + ": " + kind.label + " — " + kind.text + " (+" + kind.credits + " cr)");
+  for (let i = 0; i < 22; i++) {
+    const a = rng() * Math.PI * 2;
+    const sp = rand(30, 130);
+    state.particles.push({
+      x: planet.x, y: planet.y,
+      vx: Math.cos(a) * sp, vy: Math.sin(a) * sp,
+      life: rand(0.4, 0.9), maxLife: 0.9,
+      color: "#ffe9a3",
+    });
+  }
+  if (state.discoveries >= WIN_DISCOVERIES) {
+    state.mode = "won";
+    logLine("Survey complete. The Admiralty sends its regards — and a bonus.");
+  }
+}
+
+function nearestStationDistance() {
+  let d = Infinity;
+  stationSystems.forEach((s) => { d = Math.min(d, dist(state.ship.x, state.ship.y, s.x, s.y)); });
+  return d;
+}
+
+function update(dt) {
+  state.time += dt;
+  const ship = state.ship;
+  if (!ship) return;
+
+  // --- flight -------------------------------------------------------------
+  let ax = 0;
+  let ay = 0;
+  state.thrusting = false;
+  if (state.mode === "play" && SHOT === null) {
+    let ix = 0;
+    let iy = 0;
+    if (keys.has("KeyA") || keys.has("ArrowLeft")) ix -= 1;
+    if (keys.has("KeyD") || keys.has("ArrowRight")) ix += 1;
+    if (keys.has("KeyW") || keys.has("ArrowUp")) iy -= 1;
+    if (keys.has("KeyS") || keys.has("ArrowDown")) iy += 1;
+    const boosting = keys.has("ShiftLeft") || keys.has("ShiftRight");
+    if ((ix !== 0 || iy !== 0) && state.fuel > 0) {
+      const len = Math.hypot(ix, iy);
+      const power = boosting ? 340 : 190;
+      ax = (ix / len) * power;
+      ay = (iy / len) * power;
+      state.thrusting = true;
+      state.boosting = boosting;
+      state.fuel = Math.max(0, state.fuel - dt * (boosting ? 2.6 : 1.1));
+      ship.angle = Math.atan2(iy, ix);
+    } else if (state.autopilot && state.waypoint && state.fuel > 0) {
+      const dx = state.waypoint.x - ship.x;
+      const dy = state.waypoint.y - ship.y;
+      const d = Math.hypot(dx, dy);
+      if (d > 130) {
+        ax = (dx / d) * 210;
+        ay = (dy / d) * 210;
+        state.thrusting = true;
+        state.boosting = d > 700;
+        state.fuel = Math.max(0, state.fuel - dt * 1.3);
+        ship.angle = Math.atan2(dy, dx);
+      } else {
+        state.autopilot = false;
+        logLine("Autopilot: arrived at " + state.waypoint.name + ".");
+      }
+    }
+    // Distance itself is thirsty work: long coasts still sip reaction mass.
+    const speed = Math.hypot(ship.vx, ship.vy);
+    if (speed > 40) state.fuel = Math.max(0, state.fuel - dt * speed * 0.0016);
+  }
+  ship.vx += ax * dt;
+  ship.vy += ay * dt;
+  ship.vx *= Math.pow(0.35, dt); // gentle drag keeps handling friendly
+  ship.vy *= Math.pow(0.35, dt);
+  const spd = Math.hypot(ship.vx, ship.vy);
+  const MAX_SPEED = 430;
+  if (spd > MAX_SPEED) {
+    ship.vx = (ship.vx / spd) * MAX_SPEED;
+    ship.vy = (ship.vy / spd) * MAX_SPEED;
+  }
+  ship.x = clamp(ship.x + ship.vx * dt, 30, WORLD_W - 30);
+  ship.y = clamp(ship.y + ship.vy * dt, 30, WORLD_H - 30);
+
+  // Engine exhaust particles.
+  if (state.thrusting && state.mode === "play") {
+    const back = ship.angle + Math.PI;
+    state.particles.push({
+      x: ship.x + Math.cos(back) * 14,
+      y: ship.y + Math.sin(back) * 14,
+      vx: Math.cos(back) * rand(60, 120) + rand(-16, 16),
+      vy: Math.sin(back) * rand(60, 120) + rand(-16, 16),
+      life: rand(0.25, 0.5), maxLife: 0.5,
+      color: state.boosting ? "#7ad0ff" : "#ffb066",
+    });
+  }
+  state.particles = state.particles.filter((pt) => {
+    pt.life -= dt;
+    pt.x += pt.vx * dt;
+    pt.y += pt.vy * dt;
+    return pt.life > 0;
+  });
+  if (state.scanPulse > 0) state.scanPulse = Math.max(0, state.scanPulse - dt * 0.8);
+
+  // --- camera ---------------------------------------------------------------
+  const tx = clamp(ship.x - VIEW_W / 2, 0, WORLD_W - VIEW_W);
+  const ty = clamp(ship.y - VIEW_H / 2, 0, WORLD_H - VIEW_H);
+  const ease = SHOT ? 1 : 1 - Math.pow(0.0015, dt);
+  state.camera.x += (tx - state.camera.x) * ease;
+  state.camera.y += (ty - state.camera.y) * ease;
+
+  if (state.mode !== "play" || SHOT !== null) return;
+
+  // --- hazards --------------------------------------------------------------
+  state.hazardWarn = false;
+  systems.forEach((s) => {
+    if (!s.hazard) return;
+    if (dist(ship.x, ship.y, s.x, s.y) < HAZARD_RADIUS) {
+      state.hazardWarn = true;
+      const rate = s.hazard === "radiation" ? 3.4 : 2.4;
+      state.hull = Math.max(0, state.hull - rate * dt);
+      if (s.hazard === "asteroids" && rng() < dt * 2.2) {
+        state.particles.push({
+          x: ship.x + rand(-18, 18), y: ship.y + rand(-18, 18),
+          vx: rand(-50, 50), vy: rand(-50, 50),
+          life: 0.4, maxLife: 0.4, color: "#ffd2a3",
+        });
+      }
+    }
+  });
+
+  // --- scanning ---------------------------------------------------------------
+  if (state.scan) {
+    const p = state.scan.planet;
+    if (dist(ship.x, ship.y, p.x, p.y) - p.radius > SCAN_RANGE + 30) {
+      logLine("Scan of " + p.name + " lost — drifted out of range.");
+      state.scan = null;
+    } else {
+      state.scan.t += dt;
+      if (state.scan.t >= SCAN_TIME) {
+        completeScan(p);
+        state.scan = null;
+      }
+    }
+  }
+
+  // --- stations: docking trades credits for fuel and hull ---------------------
+  state.docked = null;
+  stationSystems.forEach((s) => {
+    if (dist(ship.x, ship.y, s.x, s.y) < DOCK_RANGE) state.docked = s;
+  });
+  if (state.docked) {
+    const fuelRate = 26 * dt;   // units per second
+    const hullRate = 15 * dt;
+    if (state.fuel < state.fuelMax && state.credits >= 1) {
+      const buy = Math.min(fuelRate, state.fuelMax - state.fuel, state.credits / 0.5);
+      state.fuel += buy;
+      state.credits -= buy * 0.5;
+    }
+    if (state.hull < state.hullMax && state.credits >= 1) {
+      const fix = Math.min(hullRate, state.hullMax - state.hull, state.credits / 1.2);
+      state.hull += fix;
+      state.credits -= fix * 1.2;
+    }
+    state.credits = Math.max(0, Math.round(state.credits * 10) / 10);
+  }
+
+  // --- endings ------------------------------------------------------------------
+  if (state.hull <= 0) {
+    state.mode = "lost";
+    state.endReason = "The hull gave way under the strain. The Survey logs your course with honours.";
+  } else if (state.fuel <= 0 && spd < 12 && nearestStationDistance() > DOCK_RANGE + 60) {
+    state.mode = "lost";
+    state.endReason = "Tanks dry and no station in reach, the ship drifts silent between the stars.";
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Drawing helpers
+// ---------------------------------------------------------------------------
+function roundRectPath(x, y, w, h, r) {
+  ctx.beginPath();
+  ctx.moveTo(x + r, y);
+  ctx.lineTo(x + w - r, y);
+  ctx.arcTo(x + w, y, x + w, y + r, r);
+  ctx.lineTo(x + w, y + h - r);
+  ctx.arcTo(x + w, y + h, x + w - r, y + h, r);
+  ctx.lineTo(x + r, y + h);
+  ctx.arcTo(x, y + h, x, y + h - r, r);
+  ctx.lineTo(x, y + r);
+  ctx.arcTo(x, y, x + r, y, r);
+  ctx.closePath();
+}
+function panel(x, y, w, h, alpha) {
+  roundRectPath(x, y, w, h, 12);
+  ctx.fillStyle = "rgba(8, 14, 30, " + alpha + ")";
+  ctx.fill();
+  ctx.strokeStyle = "rgba(130, 180, 255, 0.35)";
+  ctx.lineWidth = 1;
+  ctx.stroke();
+}
+function onScreen(x, y, pad) {
+  return x > state.camera.x - pad && x < state.camera.x + VIEW_W + pad &&
+         y > state.camera.y - pad && y < state.camera.y + VIEW_H + pad;
+}
+
+// ---------------------------------------------------------------------------
+// World rendering
+// ---------------------------------------------------------------------------
+function drawBackground() {
+  const grad = ctx.createLinearGradient(0, 0, 0, VIEW_H);
+  grad.addColorStop(0, "#060a1c");
+  grad.addColorStop(0.55, "#0a1030");
+  grad.addColorStop(1, "#05060f");
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, VIEW_W, VIEW_H);
+
+  // Nebula glows drift with the world so they anchor the map.
+  backdrop.nebulas.forEach((n) => {
+    const sx = n.x - state.camera.x * 0.85;
+    const sy = n.y - state.camera.y * 0.85;
+    if (sx < -n.r || sx > VIEW_W + n.r || sy < -n.r || sy > VIEW_H + n.r) return;
+    const g = ctx.createRadialGradient(sx, sy, 0, sx, sy, n.r);
+    g.addColorStop(0, n.color + n.alpha + ")");
+    g.addColorStop(1, n.color + "0)");
+    ctx.fillStyle = g;
+    ctx.fillRect(sx - n.r, sy - n.r, n.r * 2, n.r * 2);
+  });
+
+  // Parallax star layers: deeper layers lag the camera and twinkle.
+  backdrop.layers.forEach((layer) => {
+    layer.forEach((st) => {
+      const sx = ((st.x - state.camera.x * st.depth) % VIEW_W + VIEW_W) % VIEW_W;
+      const sy = ((st.y - state.camera.y * st.depth) % VIEW_H + VIEW_H) % VIEW_H;
+      const tw = 0.55 + 0.45 * Math.sin(state.time * 1.7 + st.tw);
+      ctx.globalAlpha = tw;
+      ctx.fillStyle = "#dfe9ff";
+      ctx.beginPath();
+      ctx.arc(sx, sy, st.r, 0, Math.PI * 2);
+      ctx.fill();
+    });
+  });
+  ctx.globalAlpha = 1;
+}
+
+function drawPlanet(p) {
+  const sx = p.x - state.camera.x;
+  const sy = p.y - state.camera.y;
+  const r = p.radius;
+  const [light, mid, dark] = p.palette;
+
+  // Ring behind the planet (back half).
+  if (p.hasRing) {
+    ctx.save();
+    ctx.translate(sx, sy);
+    ctx.rotate(p.ringTilt);
+    ctx.strokeStyle = "rgba(230, 225, 255, 0.4)";
+    ctx.lineWidth = r * 0.16;
+    ctx.beginPath();
+    ctx.ellipse(0, 0, r * 1.65, r * 0.46, 0, Math.PI, Math.PI * 2);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  // Body with a soft day/night gradient.
+  const g = ctx.createRadialGradient(sx - r * 0.45, sy - r * 0.45, r * 0.15, sx, sy, r * 1.05);
+  g.addColorStop(0, light);
+  g.addColorStop(0.55, mid);
+  g.addColorStop(1, dark);
+  ctx.fillStyle = g;
+  ctx.beginPath();
+  ctx.arc(sx, sy, r, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Latitude bands, clipped to the disc.
+  ctx.save();
+  ctx.beginPath();
+  ctx.arc(sx, sy, r, 0, Math.PI * 2);
+  ctx.clip();
+  ctx.globalAlpha = 0.16;
+  ctx.fillStyle = dark;
+  for (let i = 0; i < p.bands; i++) {
+    const by = sy - r + ((i + 0.5) / p.bands) * r * 2;
+    ctx.fillRect(sx - r, by, r * 2, r * 0.16);
+  }
+  ctx.globalAlpha = 1;
+  // Craters.
+  p.craters.forEach((c) => {
+    const cx = sx + Math.cos(c.a) * c.d * r;
+    const cy = sy + Math.sin(c.a) * c.d * r * 0.92;
+    ctx.fillStyle = "rgba(0, 0, 0, 0.22)";
+    ctx.beginPath();
+    ctx.arc(cx, cy, c.r * r, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = "rgba(255,255,255,0.18)";
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.arc(cx, cy, c.r * r, Math.PI * 1.05, Math.PI * 1.7);
+    ctx.stroke();
+  });
+  // Terminator shadow for depth.
+  const shade = ctx.createRadialGradient(sx - r * 0.5, sy - r * 0.5, r * 0.3, sx + r * 0.35, sy + r * 0.3, r * 1.5);
+  shade.addColorStop(0, "rgba(0,0,0,0)");
+  shade.addColorStop(1, "rgba(2,4,16,0.5)");
+  ctx.fillStyle = shade;
+  ctx.fillRect(sx - r, sy - r, r * 2, r * 2);
+  ctx.restore();
+
+  // Ring front half.
+  if (p.hasRing) {
+    ctx.save();
+    ctx.translate(sx, sy);
+    ctx.rotate(p.ringTilt);
+    ctx.strokeStyle = "rgba(240, 236, 255, 0.65)";
+    ctx.lineWidth = r * 0.14;
+    ctx.beginPath();
+    ctx.ellipse(0, 0, r * 1.65, r * 0.46, 0, 0, Math.PI);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  // Scanned marker.
+  if (p.scanned) {
+    ctx.strokeStyle = "rgba(126, 255, 178, 0.8)";
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.arc(sx, sy, r + 6 + Math.sin(state.time * 2 + p.phase) * 1.5, 0, Math.PI * 2);
+    ctx.stroke();
+  }
+
+  // Name label.
+  ctx.font = "12px 'Segoe UI', system-ui, sans-serif";
+  ctx.textAlign = "center";
+  ctx.fillStyle = p.scanned ? "rgba(170, 255, 205, 0.9)" : "rgba(205, 220, 255, 0.75)";
+  ctx.fillText(p.name, sx, sy + r + 18);
+}
+
+function drawSystem(s) {
+  const sx = s.x - state.camera.x;
+  const sy = s.y - state.camera.y;
+
+  // Hazard aura.
+  if (s.hazard && onScreen(s.x, s.y, HAZARD_RADIUS)) {
+    const pulse = 0.05 + 0.02 * Math.sin(state.time * 2.2);
+    const g = ctx.createRadialGradient(sx, sy, s.sunRadius, sx, sy, HAZARD_RADIUS);
+    g.addColorStop(0, s.hazard === "radiation" ? "rgba(255,80,80," + (pulse + 0.05) + ")" : "rgba(255,170,60," + (pulse + 0.04) + ")");
+    g.addColorStop(1, "rgba(0,0,0,0)");
+    ctx.fillStyle = g;
+    ctx.fillRect(sx - HAZARD_RADIUS, sy - HAZARD_RADIUS, HAZARD_RADIUS * 2, HAZARD_RADIUS * 2);
+    ctx.strokeStyle = s.hazard === "radiation" ? "rgba(255,110,110,0.35)" : "rgba(255,180,80,0.35)";
+    ctx.setLineDash([6, 9]);
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.arc(sx, sy, HAZARD_RADIUS, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.setLineDash([]);
+  }
+
+  if (!onScreen(s.x, s.y, 420)) return;
+
+  // Sun: layered glow + bright core.
+  const [core, mid, outer] = s.sun;
+  const glowR = s.sunRadius * 4.2;
+  const g = ctx.createRadialGradient(sx, sy, 0, sx, sy, glowR);
+  g.addColorStop(0, core);
+  g.addColorStop(0.25, mid);
+  g.addColorStop(0.55, outer.replace(")", ",0.35)").replace("rgb", "rgba").startsWith("#") ? outer : outer);
+  g.addColorStop(1, "rgba(0,0,0,0)");
+  // (hex colours can't take alpha in a gradient stop string reliably, so the
+  // outer falloff above is only a tint; the transparent stop ends the glow.)
+  ctx.fillStyle = g;
+  ctx.beginPath();
+  ctx.arc(sx, sy, glowR, 0, Math.PI * 2);
+  ctx.fill();
+  const coreG = ctx.createRadialGradient(sx - s.sunRadius * 0.3, sy - s.sunRadius * 0.3, 2, sx, sy, s.sunRadius);
+  coreG.addColorStop(0, "#ffffff");
+  coreG.addColorStop(0.5, core);
+  coreG.addColorStop(1, mid);
+  ctx.fillStyle = coreG;
+  ctx.beginPath();
+  ctx.arc(sx, sy, s.sunRadius, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Orbit guides.
+  ctx.strokeStyle = "rgba(150, 180, 255, 0.10)";
+  ctx.lineWidth = 1;
+  s.planets.forEach((p) => {
+    const orbit = dist(s.x, s.y, p.x, p.y);
+    ctx.beginPath();
+    ctx.arc(sx, sy, orbit, 0, Math.PI * 2);
+    ctx.stroke();
+  });
+
+  s.planets.forEach((p) => { if (onScreen(p.x, p.y, 140)) drawPlanet(p); });
+
+  // Station: a ring habitat with docking lights, drawn above the sun.
+  if (s.station) {
+    ctx.save();
+    ctx.translate(sx, sy - s.sunRadius - 34);
+    ctx.rotate(state.time * 0.25);
+    ctx.strokeStyle = "#9fd8ff";
+    ctx.lineWidth = 4;
+    ctx.beginPath();
+    ctx.arc(0, 0, 15, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.fillStyle = "#ffe9a3";
+    for (let i = 0; i < 4; i++) {
+      const a = (i / 4) * Math.PI * 2;
+      ctx.beginPath();
+      ctx.arc(Math.cos(a) * 15, Math.sin(a) * 15, 2.4, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
+    ctx.font = "bold 11px 'Segoe UI', system-ui, sans-serif";
+    ctx.textAlign = "center";
+    ctx.fillStyle = "#9fd8ff";
+    ctx.fillText("STATION", sx, sy - s.sunRadius - 60);
+  }
+
+  // System name.
+  ctx.font = "bold 14px 'Segoe UI', system-ui, sans-serif";
+  ctx.textAlign = "center";
+  ctx.fillStyle = "rgba(225, 235, 255, 0.92)";
+  ctx.fillText(s.name, sx, sy + s.sunRadius + 24);
+  if (s.hazard) {
+    ctx.font = "11px 'Segoe UI', system-ui, sans-serif";
+    ctx.fillStyle = s.hazard === "radiation" ? "#ff9a9a" : "#ffcf8a";
+    ctx.fillText(s.hazard === "radiation" ? "⚠ RADIATION" : "⚠ ASTEROID FIELD", sx, sy + s.sunRadius + 41);
+  }
+}
+
+function drawShip() {
+  const ship = state.ship;
+  const sx = ship.x - state.camera.x;
+  const sy = ship.y - state.camera.y;
+  ctx.save();
+  ctx.translate(sx, sy);
+  ctx.rotate(ship.angle);
+
+  // Engine flame.
+  if (state.thrusting) {
+    const flick = 0.75 + rng() * 0.5;
+    const len = (state.boosting ? 30 : 20) * flick;
+    const fg = ctx.createLinearGradient(-12, 0, -12 - len, 0);
+    fg.addColorStop(0, "rgba(255, 240, 190, 0.95)");
+    fg.addColorStop(0.4, state.boosting ? "rgba(110, 200, 255, 0.8)" : "rgba(255, 150, 60, 0.8)");
+    fg.addColorStop(1, "rgba(255, 80, 40, 0)");
+    ctx.fillStyle = fg;
+    ctx.beginPath();
+    ctx.moveTo(-11, -5);
+    ctx.lineTo(-12 - len, 0);
+    ctx.lineTo(-11, 5);
+    ctx.closePath();
+    ctx.fill();
+  }
+
+  // Hull: sleek dart with a lit canopy.
+  ctx.beginPath();
+  ctx.moveTo(18, 0);
+  ctx.lineTo(-6, -8);
+  ctx.lineTo(-13, -13);
+  ctx.lineTo(-10, 0);
+  ctx.lineTo(-13, 13);
+  ctx.lineTo(-6, 8);
+  ctx.closePath();
+  const hg = ctx.createLinearGradient(0, -13, 0, 13);
+  hg.addColorStop(0, "#f2f6ff");
+  hg.addColorStop(0.5, "#9db6d9");
+  hg.addColorStop(1, "#4d6488");
+  ctx.fillStyle = hg;
+  ctx.fill();
+  ctx.strokeStyle = "rgba(10, 18, 38, 0.8)";
+  ctx.lineWidth = 1;
+  ctx.stroke();
+  ctx.fillStyle = "#7ad0ff";
+  ctx.beginPath();
+  ctx.ellipse(6, 0, 5.5, 3.4, 0, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = "#ff5f6e";
+  ctx.beginPath();
+  ctx.arc(-11, -11, 1.8, 0, Math.PI * 2);
+  ctx.arc(-11, 11, 1.8, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.restore();
+}
+
+function drawWaypointAndScan() {
+  const ship = state.ship;
+  if (state.waypoint) {
+    const sx = state.waypoint.x - state.camera.x;
+    const sy = state.waypoint.y - state.camera.y;
+    ctx.strokeStyle = "rgba(255, 233, 163, 0.55)";
+    ctx.lineWidth = 1.5;
+    ctx.setLineDash([8, 8]);
+    ctx.lineDashOffset = -state.time * 26;
+    ctx.beginPath();
+    ctx.moveTo(ship.x - state.camera.x, ship.y - state.camera.y);
+    ctx.lineTo(sx, sy);
+    ctx.stroke();
+    ctx.setLineDash([]);
+    // Diamond marker.
+    ctx.save();
+    ctx.translate(sx, sy);
+    ctx.rotate(Math.PI / 4);
+    const m = 10 + Math.sin(state.time * 3) * 1.6;
+    ctx.strokeStyle = "#ffe9a3";
+    ctx.lineWidth = 2;
+    ctx.strokeRect(-m / 1.4, -m / 1.4, m * 1.43, m * 1.43);
+    ctx.restore();
+  }
+  // Active scan: sweeping ring + progress arc around the target planet.
+  if (state.scan) {
+    const p = state.scan.planet;
+    const sx = p.x - state.camera.x;
+    const sy = p.y - state.camera.y;
+    const prog = clamp(state.scan.t / SCAN_TIME, 0, 1);
+    const rr = p.radius + 14 + Math.sin(state.time * 6) * 3;
+    ctx.strokeStyle = "rgba(126, 255, 214, 0.5)";
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.arc(sx, sy, rr, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.strokeStyle = "#7effd6";
+    ctx.lineWidth = 4;
+    ctx.beginPath();
+    ctx.arc(sx, sy, rr, -Math.PI / 2, -Math.PI / 2 + prog * Math.PI * 2);
+    ctx.stroke();
+  }
+  // Lingering pulse after a completed scan.
+  if (state.scanPulse > 0) {
+    const near = nearestPlanet(400);
+    if (near) {
+      const sx = near.x - state.camera.x;
+      const sy = near.y - state.camera.y;
+      ctx.strokeStyle = "rgba(255, 233, 163, " + state.scanPulse * 0.7 + ")";
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(sx, sy, near.radius + (1 - state.scanPulse) * 90, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+  }
+}
+
+function drawParticles() {
+  state.particles.forEach((pt) => {
+    ctx.globalAlpha = clamp(pt.life / pt.maxLife, 0, 1);
+    ctx.fillStyle = pt.color;
+    ctx.beginPath();
+    ctx.arc(pt.x - state.camera.x, pt.y - state.camera.y, 2.2, 0, Math.PI * 2);
+    ctx.fill();
+  });
+  ctx.globalAlpha = 1;
+}
+
+// ---------------------------------------------------------------------------
+// HUD + panels
+// ---------------------------------------------------------------------------
+function bar(x, y, w, frac, color, label, valueText) {
+  ctx.font = "bold 11px 'Segoe UI', system-ui, sans-serif";
+  ctx.textAlign = "left";
+  ctx.fillStyle = "rgba(200, 218, 255, 0.85)";
+  ctx.fillText(label, x, y - 4);
+  ctx.textAlign = "right";
+  ctx.fillStyle = "#ffffff";
+  ctx.fillText(valueText, x + w, y - 4);
+  roundRectPath(x, y, w, 10, 5);
+  ctx.fillStyle = "rgba(255, 255, 255, 0.12)";
+  ctx.fill();
+  roundRectPath(x, y, Math.max(10, w * clamp(frac, 0, 1)), 10, 5);
+  ctx.fillStyle = color;
+  ctx.fill();
+}
+
+function drawHUD() {
+  // Resource panel, top-left.
+  panel(16, 16, 252, 128, 0.72);
+  ctx.font = "bold 15px 'Segoe UI', system-ui, sans-serif";
+  ctx.textAlign = "left";
+  ctx.fillStyle = "#ffe9a3";
+  ctx.fillText("SSV STARFALL — SURVEY", 30, 40);
+  const fuelColor = state.fuel < 25 ? "#ff6b6b" : "#ffb066";
+  bar(30, 62, 224, state.fuel / state.fuelMax, fuelColor, "FUEL", Math.round(state.fuel) + " / " + state.fuelMax);
+  const hullColor = state.hull < 30 ? "#ff6b6b" : "#7ec8e3";
+  bar(30, 98, 224, state.hull / state.hullMax, hullColor, "HULL", Math.round(state.hull) + " / " + state.hullMax);
+  ctx.font = "13px 'Segoe UI', system-ui, sans-serif";
+  ctx.textAlign = "left";
+  ctx.fillStyle = "#cfe0ff";
+  ctx.fillText("Credits: " + Math.floor(state.credits) + " cr", 30, 132);
+  ctx.textAlign = "right";
+  ctx.fillStyle = "#aef2c5";
+  ctx.fillText("Discoveries: " + state.discoveries + " / " + WIN_DISCOVERIES, 254, 132);
+  ctx.textAlign = "left";
+
+  // Context hints under the resource panel.
+  let hint = "";
+  if (state.docked) hint = "Docked at " + state.docked.name + " — refuelling & repairing…";
+  else if (state.scan) hint = "Scanning " + state.scan.planet.name + "… hold position.";
+  else if (state.hazardWarn) hint = "⚠ Hazard zone — hull taking damage!";
   else {
-    drawWorld(t); drawHUD(t);
-    if (G.mode === 'win') banner('SURVEY COMPLETE ✦', 'Ten wonders catalogued. The Verge is yours, captain. Press Enter to fly again.');
-    if (G.mode === 'over') banner('ADRIFT IN THE VERGE', 'The Wayfarer drifts silent among the stars. Press Enter to relaunch.');
+    const near = state.mode === "play" ? nearestPlanet(SCAN_RANGE) : null;
+    if (near && !near.scanned) hint = "Press E to scan " + near.name;
+    else if (near && near.scanned) hint = near.name + " already charted.";
+    else if (state.waypoint) hint = "Waypoint: " + state.waypoint.name + (state.autopilot ? " (autopilot on)" : " — press F for autopilot");
   }
-  requestAnimationFrame(frame);
+  if (hint) {
+    ctx.font = "13px 'Segoe UI', system-ui, sans-serif";
+    const w = ctx.measureText(hint).width + 28;
+    panel(16, 156, w, 30, 0.6);
+    ctx.fillStyle = state.hazardWarn ? "#ffb0b0" : "#dfe9ff";
+    ctx.fillText(hint, 30, 176);
+  }
+
+  // Captain's log, bottom-left.
+  const logW = 470;
+  const logH = 158;
+  const logX = 16;
+  const logY = VIEW_H - logH - 16;
+  panel(logX, logY, logW, logH, 0.66);
+  ctx.font = "bold 12px 'Segoe UI', system-ui, sans-serif";
+  ctx.fillStyle = "#ffe9a3";
+  ctx.fillText("CAPTAIN'S LOG", logX + 14, logY + 22);
+  ctx.font = "12px 'Segoe UI', system-ui, sans-serif";
+  const lines = [];
+  state.log.forEach((entry) => {
+    // Cheap word-wrap at ~64 characters.
+    let rest = entry;
+    let first = true;
+    while (rest.length > 64) {
+      let cut = rest.lastIndexOf(" ", 64);
+      if (cut < 20) cut = 64;
+      lines.push((first ? "• " : "  ") + rest.slice(0, cut));
+      rest = rest.slice(cut + 1);
+      first = false;
+    }
+    lines.push((first ? "• " : "  ") + rest);
+  });
+  lines.slice(0, 7).forEach((ln, i) => {
+    ctx.fillStyle = i === 0 ? "rgba(240, 246, 255, 0.98)" : "rgba(200, 214, 240, " + (0.82 - i * 0.09) + ")";
+    ctx.fillText(ln, logX + 14, logY + 44 + i * 16);
+  });
+
+  // Controls card, bottom-right.
+  const ctlW = 252;
+  const ctlX = VIEW_W - ctlW - 16;
+  const ctlY = VIEW_H - 136;
+  panel(ctlX, ctlY, ctlW, 120, 0.55);
+  ctx.font = "12px 'Segoe UI', system-ui, sans-serif";
+  ctx.fillStyle = "rgba(205, 220, 255, 0.9)";
+  const ctl = [
+    "WASD / Arrows — thrust",
+    "Shift — boost · E — scan planet",
+    "Click a system — set waypoint",
+    "F — autopilot · R — restart",
+    "Dock at stations to refuel & repair.",
+  ];
+  ctl.forEach((ln, i) => ctx.fillText(ln, ctlX + 14, ctlY + 24 + i * 19));
+
+  drawMinimap();
 }
-requestAnimationFrame(frame);
+
+function drawMinimap() {
+  const mw = 196;
+  const mh = 128;
+  const mx = VIEW_W - mw - 16;
+  const my = 16;
+  panel(mx, my, mw, mh, 0.66);
+  ctx.font = "bold 10px 'Segoe UI', system-ui, sans-serif";
+  ctx.fillStyle = "rgba(200, 218, 255, 0.8)";
+  ctx.fillText("STAR CHART — SEED " + SEED, mx + 10, my + 15);
+  const px = (x) => mx + 10 + (x / WORLD_W) * (mw - 20);
+  const py = (y) => my + 22 + (y / WORLD_H) * (mh - 32);
+  systems.forEach((s) => {
+    ctx.fillStyle = s.station ? "#9fd8ff" : (s.hazard ? "#ff9a7a" : "#ffe9a3");
+    ctx.beginPath();
+    ctx.arc(px(s.x), py(s.y), s.station ? 3.4 : 2.4, 0, Math.PI * 2);
+    ctx.fill();
+    if (state.waypoint === s) {
+      ctx.strokeStyle = "#ffe9a3";
+      ctx.lineWidth = 1.2;
+      ctx.beginPath();
+      ctx.arc(px(s.x), py(s.y), 6.5, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+  });
+  // Camera viewport + ship blip.
+  ctx.strokeStyle = "rgba(160, 190, 255, 0.4)";
+  ctx.lineWidth = 1;
+  ctx.strokeRect(px(state.camera.x), py(state.camera.y),
+    (VIEW_W / WORLD_W) * (mw - 20), (VIEW_H / WORLD_H) * (mh - 32));
+  const blink = 0.5 + 0.5 * Math.sin(state.time * 4);
+  ctx.fillStyle = "rgba(126, 255, 178," + (0.5 + blink * 0.5) + ")";
+  ctx.beginPath();
+  ctx.arc(px(state.ship.x), py(state.ship.y), 3, 0, Math.PI * 2);
+  ctx.fill();
+}
+
+// ---------------------------------------------------------------------------
+// Full-screen overlays
+// ---------------------------------------------------------------------------
+function dimScreen(alpha) {
+  ctx.fillStyle = "rgba(3, 6, 18, " + alpha + ")";
+  ctx.fillRect(0, 0, VIEW_W, VIEW_H);
+}
+function centerText(text, y, font, color) {
+  ctx.font = font;
+  ctx.textAlign = "center";
+  ctx.fillStyle = color;
+  ctx.fillText(text, VIEW_W / 2, y);
+}
+
+function drawTitle() {
+  dimScreen(0.45);
+  // A decorative ringed planet behind the title.
+  centerText("✦ ✦ ✦", 190, "20px sans-serif", "rgba(255, 233, 163, 0.8)");
+  centerText("STARFALL SURVEY", 268, "bold 76px 'Segoe UI', system-ui, sans-serif", "#f4f8ff");
+  centerText("Chart the rim. Bring back wonders.", 312, "italic 22px 'Segoe UI', system-ui, sans-serif", "#a9c4ff");
+  const lines = [
+    "Fourteen systems wait beyond the Vesper Gate. Fly your survey ship from",
+    "star to star, scan ten worlds, and log what sleeps on them — ruins, gardens,",
+    "signals that answer back. Mind your fuel, guard your hull, and dock at the",
+    "two stations when the tanks run dry.",
+  ];
+  ctx.font = "16px 'Segoe UI', system-ui, sans-serif";
+  ctx.fillStyle = "rgba(214, 226, 250, 0.92)";
+  ctx.textAlign = "center";
+  lines.forEach((ln, i) => ctx.fillText(ln, VIEW_W / 2, 372 + i * 24));
+  const pulse = 0.6 + 0.4 * Math.sin(state.time * 2.4);
+  ctx.globalAlpha = pulse;
+  roundRectPath(VIEW_W / 2 - 170, 500, 340, 54, 14);
+  ctx.fillStyle = "rgba(38, 84, 160, 0.85)";
+  ctx.fill();
+  ctx.strokeStyle = "#ffe9a3";
+  ctx.lineWidth = 2;
+  ctx.stroke();
+  centerText("PRESS ENTER OR CLICK TO LAUNCH", 534, "bold 17px 'Segoe UI', system-ui, sans-serif", "#ffffff");
+  ctx.globalAlpha = 1;
+  centerText("WASD thrust · E scan · Click a system for a waypoint · F autopilot", 600, "14px 'Segoe UI', system-ui, sans-serif", "rgba(180, 198, 235, 0.85)");
+}
+
+function drawEndScreen() {
+  dimScreen(0.62);
+  if (state.mode === "won") {
+    centerText("SURVEY COMPLETE", 300, "bold 58px 'Segoe UI', system-ui, sans-serif", "#aef2c5");
+    centerText("Ten discoveries charted and the rim is a little less unknown.", 348, "19px 'Segoe UI', system-ui, sans-serif", "#e6f2ff");
+    centerText("Final purse: " + Math.floor(state.credits) + " cr · Hull: " + Math.round(state.hull) + "% · Fuel: " + Math.round(state.fuel) + "%", 388, "16px 'Segoe UI', system-ui, sans-serif", "#ffe9a3");
+  } else {
+    centerText("THE SURVEY ENDS", 300, "bold 58px 'Segoe UI', system-ui, sans-serif", "#ff9a9a");
+    centerText(state.endReason, 348, "18px 'Segoe UI', system-ui, sans-serif", "#e6f2ff");
+    centerText("Discoveries logged: " + state.discoveries + " of " + WIN_DISCOVERIES, 388, "16px 'Segoe UI', system-ui, sans-serif", "#ffe9a3");
+  }
+  centerText("Press R to fly again", 448, "bold 17px 'Segoe UI', system-ui, sans-serif", "#ffffff");
+}
+
+// ---------------------------------------------------------------------------
+// Frame composition + main loop
+// ---------------------------------------------------------------------------
+function draw() {
+  drawBackground();
+  systems.forEach((s) => drawSystem(s));
+  drawWaypointAndScan();
+  drawParticles();
+  drawShip();
+  if (state.mode !== "title" || SHOT) drawHUD();
+  if (state.mode === "title") drawTitle();
+  if (state.mode === "won" || state.mode === "lost") drawEndScreen();
+}
+
+let lastTs = 0;
+function frame(ts) {
+  const dt = Math.min(0.05, lastTs ? (ts - lastTs) / 1000 : 0.016);
+  lastTs = ts;
+  update(dt);
+  draw();
+  window.requestAnimationFrame(frame);
+}
+
+// ---------------------------------------------------------------------------
+// Boot
+// ---------------------------------------------------------------------------
+resetGame();
+if (SHOT === "map" || SHOT === "survey") {
+  stageShotScene(SHOT);
+} else if (SHOT === "title") {
+  state.mode = "title";
+  // Frame a handsome neighbourhood behind the title card.
+  const home = systems[0];
+  state.camera.x = clamp(home.x - VIEW_W / 2 + 120, 0, WORLD_W - VIEW_W);
+  state.camera.y = clamp(home.y - VIEW_H / 2, 0, WORLD_H - VIEW_H);
+  state.ship.x = home.x + 210;
+  state.ship.y = home.y + 130;
+}
+window.requestAnimationFrame(frame);
